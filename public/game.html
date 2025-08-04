@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Connect Four</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            font-family: 'Arial', sans-serif;
+            color: white;
+        }
+        
+        #gameContainer {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+        
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 100;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 20px;
+            border-radius: 10px;
+            backdrop-filter: blur(10px);
+        }
+        
+        #currentPlayer {
+            font-size: 24px;
+            font-weight: bold;
+            margin-bottom: 10px;
+            text-align: center;
+        }
+        
+        #gameStatus {
+            font-size: 18px;
+            margin-bottom: 15px;
+            text-align: center;
+        }
+        
+        #resetButton {
+            background: linear-gradient(45deg, #ff6b6b, #ee5a24);
+            border: none;
+            color: white;
+            padding: 10px 20px;
+            font-size: 16px;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: transform 0.2s;
+            width: 100%;
+        }
+        
+        #resetButton:hover {
+            transform: scale(1.05);
+        }
+        
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px;
+            border-radius: 10px;
+            backdrop-filter: blur(10px);
+            font-size: 14px;
+            max-width: 300px;
+        }
+        
+        .player-red {
+            color: #ff4757;
+        }
+        
+        .player-blue {
+            color: #3742fa;
+        }
+        
+        #winMessage {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 0, 0, 0.9);
+            padding: 30px;
+            border-radius: 15px;
+            text-align: center;
+            font-size: 28px;
+            font-weight: bold;
+            display: none;
+            z-index: 200;
+            backdrop-filter: blur(15px);
+            border: 2px solid #fff;
+        }
+        
+        canvas {
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <div id="ui">
+            <div id="currentPlayer">Player 1's Turn</div>
+            <div id="gameStatus">Click a column to drop your piece</div>
+            <button id="resetButton">New Game</button>
+        </div>
+        
+        <div id="instructions">
+            <h3>How to Play:</h3>
+            <p>• Click on a column to drop your piece</p>
+            <p>• Connect 4 pieces in a row to win</p>
+            <p>• Can be horizontal, vertical, or diagonal</p>
+            <p>• Red goes first, then Blue</p>
+        </div>
+        
+        <div id="winMessage">
+            <div id="winText"></div>
+            <button id="playAgain" style="margin-top: 20px; background: linear-gradient(45deg, #2ed573, #1e90ff); border: none; color: white; padding: 10px 20px; font-size: 16px; border-radius: 5px; cursor: pointer;">Play Again</button>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        class ConnectFour {
+            constructor() {
+                this.scene = new THREE.Scene();
+                this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+                this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+                this.raycaster = new THREE.Raycaster();
+                this.mouse = new THREE.Vector2();
+                
+                this.ROWS = 7;
+                this.COLS = 7;
+                this.board = Array(this.ROWS).fill().map(() => Array(this.COLS).fill(0));
+                this.currentPlayer = 1; // 1 for red, 2 for blue
+                this.gameOver = false;
+                this.animating = false;
+                
+                this.boardGroup = new THREE.Group();
+                this.piecesGroup = new THREE.Group();
+                this.columnIndicators = [];
+                this.pieces = [];
+                
+                this.init();
+                this.setupEventListeners();
+                this.animate();
+            }
+            
+            init() {
+                // Setup renderer
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+                this.renderer.shadowMap.enabled = true;
+                this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+                this.renderer.setClearColor(0x000000, 0);
+                document.getElementById('gameContainer').appendChild(this.renderer.domElement);
+                
+                // Setup camera
+                this.camera.position.set(0, 8, 12);
+                this.camera.lookAt(0, 0, 0);
+                
+                // Setup lighting
+                const ambientLight = new THREE.AmbientLight(0x404040, 0.6);
+                this.scene.add(ambientLight);
+                
+                const directionalLight = new THREE.DirectionalLight(0xffffff, 1);
+                directionalLight.position.set(10, 10, 5);
+                directionalLight.castShadow = true;
+                directionalLight.shadow.mapSize.width = 2048;
+                directionalLight.shadow.mapSize.height = 2048;
+                this.scene.add(directionalLight);
+                
+                const pointLight = new THREE.PointLight(0xffffff, 0.5);
+                pointLight.position.set(-10, 10, 10);
+                this.scene.add(pointLight);
+                
+                this.createBoard();
+                this.createColumnIndicators();
+                
+                this.scene.add(this.boardGroup);
+                this.scene.add(this.piecesGroup);
+            }
+            
+            createBoard() {
+                // Create board frame
+                const frameGeometry = new THREE.BoxGeometry(8, 0.5, 8);
+                const frameMaterial = new THREE.MeshStandardMaterial({ 
+                    color: 0x2c3e50,
+                    metalness: 0.3,
+                    roughness: 0.4
+                });
+                const frame = new THREE.Mesh(frameGeometry, frameMaterial);
+                frame.position.y = -0.25;
+                frame.receiveShadow = true;
+                this.boardGroup.add(frame);
+                
+                // Create grid holes
+                for (let row = 0; row < this.ROWS; row++) {
+                    for (let col = 0; col < this.COLS; col++) {
+                        const holeGeometry = new THREE.CylinderGeometry(0.4, 0.4, 0.6, 16);
+                        const holeMaterial = new THREE.MeshStandardMaterial({ 
+                            color: 0x1a1a1a,
+                            transparent: true,
+                            opacity: 0.8
+                        });
+                        const hole = new THREE.Mesh(holeGeometry, holeMaterial);
+                        
+                        const x = (col - 3) * 1.1;
+                        const z = (row - 3) * 1.1;
+                        hole.position.set(x, 0, z);
+                        hole.receiveShadow = true;
+                        
+                        this.boardGroup.add(hole);
+                    }
+                }
+                
+                // Create board sides for better visual
+                for (let i = 0; i < 4; i++) {
+                    const sideGeometry = new THREE.BoxGeometry(i % 2 === 0 ? 8.5 : 0.3, 1, i % 2 === 0 ? 0.3 : 8.5);
+                    const sideMaterial = new THREE.MeshStandardMaterial({ 
+                        color: 0x34495e,
+                        metalness: 0.2,
+                        roughness: 0.3
+                    });
+                    const side = new THREE.Mesh(sideGeometry, sideMaterial);
+                    
+                    if (i === 0) side.position.set(0, 0.5, -4.25);
+                    if (i === 1) side.position.set(4.25, 0.5, 0);
+                    if (i === 2) side.position.set(0, 0.5, 4.25);
+                    if (i === 3) side.position.set(-4.25, 0.5, 0);
+                    
+                    side.castShadow = true;
+                    side.receiveShadow = true;
+                    this.boardGroup.add(side);
+                }
+            }
+            
+            createColumnIndicators() {
+                for (let col = 0; col < this.COLS; col++) {
+                    const indicatorGeometry = new THREE.CylinderGeometry(0.45, 0.45, 0.1, 16);
+                    const indicatorMaterial = new THREE.MeshStandardMaterial({ 
+                        color: 0x3498db,
+                        transparent: true,
+                        opacity: 0.3,
+                        emissive: 0x1f4e79
+                    });
+                    const indicator = new THREE.Mesh(indicatorGeometry, indicatorMaterial);
+                    
+                    const x = (col - 3) * 1.1;
+                    indicator.position.set(x, 4.5, 0);
+                    indicator.visible = false;
+                    indicator.userData = { column: col, isIndicator: true };
+                    
+                    this.columnIndicators.push(indicator);
+                    this.scene.add(indicator);
+                }
+            }
+            
+            createPiece(color, x, y, z) {
+                const geometry = new THREE.SphereGeometry(0.4, 16, 16);
+                const material = new THREE.MeshStandardMaterial({ 
+                    color: color === 1 ? 0xff4757 : 0x3742fa,
+                    metalness: 0.1,
+                    roughness: 0.2,
+                    emissive: color === 1 ? 0x441122 : 0x112244,
+                    emissiveIntensity: 0.1
+                });
+                
+                const piece = new THREE.Mesh(geometry, material);
+                piece.position.set(x, y, z);
+                piece.castShadow = true;
+                piece.userData = { player: color };
+                
+                return piece;
+            }
+            
+            dropPiece(col) {
+                if (this.gameOver || this.animating) return;
+                
+                // Find the lowest available row
+                let row = -1;
+                for (let r = this.ROWS - 1; r >= 0; r--) {
+                    if (this.board[r][col] === 0) {
+                        row = r;
+                        break;
+                    }
+                }
+                
+                if (row === -1) return; // Column is full
+                
+                this.animating = true;
+                this.board[row][col] = this.currentPlayer;
+                
+                const x = (col - 3) * 1.1;
+                const z = (row - 3) * 1.1;
+                const finalY = 0.5 + (this.ROWS - 1 - row) * 0.1; // Slight stacking effect
+                
+                const piece = this.createPiece(this.currentPlayer, x, 6, z);
+                this.piecesGroup.add(piece);
+                this.pieces.push(piece);
+                
+                // Animate piece drop
+                const startY = piece.position.y;
+                const duration = 800;
+                const startTime = Date.now();
+                
+                const animateDrop = () => {
+                    const elapsed = Date.now() - startTime;
+                    const progress = Math.min(elapsed / duration, 1);
+                    
+                    // Easing function for bounce effect
+                    const easeOutBounce = (t) => {
+                        if (t < 1/2.75) {
+                            return 7.5625 * t * t;
+                        } else if (t < 2/2.75) {
+                            return 7.5625 * (t -= 1.5/2.75) * t + 0.75;
+                        } else if (t < 2.5/2.75) {
+                            return 7.5625 * (t -= 2.25/2.75) * t + 0.9375;
+                        } else {
+                            return 7.5625 * (t -= 2.625/2.75) * t + 0.984375;
+                        }
+                    };
+                    
+                    const easedProgress = easeOutBounce(progress);
+                    piece.position.y = startY - (startY - finalY) * easedProgress;
+                    
+                    if (progress < 1) {
+                        requestAnimationFrame(animateDrop);
+                    } else {
+                        this.animating = false;
+                        this.checkWin(row, col);
+                        if (!this.gameOver) {
+                            this.switchPlayer();
+                        }
+                    }
+                };
+                
+                animateDrop();
+            }
+            
+            checkWin(row, col) {
+                const player = this.board[row][col];
+                const directions = [
+                    [0, 1],   // horizontal
+                    [1, 0],   // vertical
+                    [1, 1],   // diagonal /
+                    [1, -1]   // diagonal \
+                ];
+                
+                for (const [dx, dy] of directions) {
+                    let count = 1;
+                    
+                    // Check positive direction
+                    for (let i = 1; i < 4; i++) {
+                        const newRow = row + dx * i;
+                        const newCol = col + dy * i;
+                        if (newRow >= 0 && newRow < this.ROWS && 
+                            newCol >= 0 && newCol < this.COLS && 
+                            this.board[newRow][newCol] === player) {
+                            count++;
+                        } else {
+                            break;
+                        }
+                    }
+                    
+                    // Check negative direction
+                    for (let i = 1; i < 4; i++) {
+                        const newRow = row - dx * i;
+                        const newCol = col - dy * i;
+                        if (newRow >= 0 && newRow < this.ROWS && 
+                            newCol >= 0 && newCol < this.COLS && 
+                            this.board[newRow][newCol] === player) {
+                            count++;
+                        } else {
+                            break;
+                        }
+                    }
+                    
+                    if (count >= 4) {
+                        this.endGame(player);
+                        return;
+                    }
+                }
+                
+                // Check for draw
+                if (this.board.every(row => row.every(cell => cell !== 0))) {
+                    this.endGame(0); // Draw
+                }
+            }
+            
+            switchPlayer() {
+                this.currentPlayer = this.currentPlayer === 1 ? 2 : 1;
+                this.updateUI();
+            }
+            
+            updateUI() {
+                const playerElement = document.getElementById('currentPlayer');
+                const statusElement = document.getElementById('gameStatus');
+                
+                if (this.currentPlayer === 1) {
+                    playerElement.textContent = "Player 1's Turn";
+                    playerElement.className = 'player-red';
+                } else {
+                    playerElement.textContent = "Player 2's Turn";
+                    playerElement.className = 'player-blue';
+                }
+                
+                statusElement.textContent = "Click a column to drop your piece";
+            }
+            
+            endGame(winner) {
+                this.gameOver = true;
+                const winMessage = document.getElementById('winMessage');
+                const winText = document.getElementById('winText');
+                
+                if (winner === 0) {
+                    winText.textContent = "It's a Draw!";
+                    winText.style.color = '#f39c12';
+                } else {
+                    winText.textContent = `Player ${winner} Wins!`;
+                    winText.style.color = winner === 1 ? '#ff4757' : '#3742fa';
+                }
+                
+                winMessage.style.display = 'block';
+                
+                // Add celebration animation
+                this.celebrateWin();
+            }
+            
+            celebrateWin() {
+                // Rotate the camera around the board
+                let angle = 0;
+                const radius = 12;
+                const celebrateAnimation = () => {
+                    if (!this.gameOver) return;
+                    
+                    angle += 0.02;
+                    this.camera.position.x = Math.sin(angle) * radius;
+                    this.camera.position.z = Math.cos(angle) * radius;
+                    this.camera.lookAt(0, 0, 0);
+                    
+                    requestAnimationFrame(celebrateAnimation);
+                };
+                celebrateAnimation();
+            }
+            
+            resetGame() {
+                // Clear board state
+                this.board = Array(this.ROWS).fill().map(() => Array(this.COLS).fill(0));
+                this.currentPlayer = 1;
+                this.gameOver = false;
+                this.animating = false;
+                
+                // Remove all pieces
+                this.pieces.forEach(piece => {
+                    this.piecesGroup.remove(piece);
+                });
+                this.pieces = [];
+                
+                // Hide win message
+                document.getElementById('winMessage').style.display = 'none';
+                
+                // Reset camera position
+                this.camera.position.set(0, 8, 12);
+                this.camera.lookAt(0, 0, 0);
+                
+                this.updateUI();
+            }
+            
+            onMouseMove(event) {
+                if (this.gameOver || this.animating) return;
+                
+                this.mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+                this.mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+                
+                this.raycaster.setFromCamera(this.mouse, this.camera);
+                
+                // Hide all indicators
+                this.columnIndicators.forEach(indicator => {
+                    indicator.visible = false;
+                });
+                
+                // Check intersection with board area
+                const boardPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+                const intersectPoint = new THREE.Vector3();
+                this.raycaster.ray.intersectPlane(boardPlane, intersectPoint);
+                
+                // Determine which column the mouse is over
+                const col = Math.round((intersectPoint.x + 3.3) / 1.1);
+                if (col >= 0 && col < this.COLS) {
+                    // Check if column has space
+                    let hasSpace = false;
+                    for (let r = this.ROWS - 1; r >= 0; r--) {
+                        if (this.board[r][col] === 0) {
+                            hasSpace = true;
+                            break;
+                        }
+                    }
+                    
+                    if (hasSpace) {
+                        this.columnIndicators[col].visible = true;
+                        this.columnIndicators[col].material.color.setHex(
+                            this.currentPlayer === 1 ? 0xff4757 : 0x3742fa
+                        );
+                    }
+                }
+            }
+            
+            onMouseClick(event) {
+                if (this.gameOver || this.animating) return;
+                
+                this.mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+                this.mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+                
+                this.raycaster.setFromCamera(this.mouse, this.camera);
+                
+                const boardPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+                const intersectPoint = new THREE.Vector3();
+                this.raycaster.ray.intersectPlane(boardPlane, intersectPoint);
+                
+                const col = Math.round((intersectPoint.x + 3.3) / 1.1);
+                if (col >= 0 && col < this.COLS) {
+                    this.dropPiece(col);
+                }
+            }
+            
+            setupEventListeners() {
+                window.addEventListener('resize', () => {
+                    this.camera.aspect = window.innerWidth / window.innerHeight;
+                    this.camera.updateProjectionMatrix();
+                    this.renderer.setSize(window.innerWidth, window.innerHeight);
+                });
+                
+                this.renderer.domElement.addEventListener('mousemove', (e) => this.onMouseMove(e));
+                this.renderer.domElement.addEventListener('click', (e) => this.onMouseClick(e));
+                
+                document.getElementById('resetButton').addEventListener('click', () => {
+                    this.resetGame();
+                });
+                
+                document.getElementById('playAgain').addEventListener('click', () => {
+                    this.resetGame();
+                });
+            }
+            
+            animate() {
+                requestAnimationFrame(() => this.animate());
+                
+                // Add subtle rotation to pieces
+                this.pieces.forEach((piece, index) => {
+                    piece.rotation.y += 0.005 * (index % 2 === 0 ? 1 : -1);
+                });
+                
+                // Animate column indicators
+                this.columnIndicators.forEach(indicator => {
+                    if (indicator.visible) {
+                        indicator.position.y = 4.5 + Math.sin(Date.now() * 0.005) * 0.1;
+                    }
+                });
+                
+                this.renderer.render(this.scene, this.camera);
+            }
+        }
+        
+        // Initialize the game
+        const game = new ConnectFour();
+    </script>
+</body>
+</html>
